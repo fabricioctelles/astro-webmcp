@@ -2,12 +2,15 @@
  * Client-side script injected into every page.
  * Loads the manifest and registers WebMCP tools via document.modelContext.
  *
- * Conforms to the WebMCP spec (webmachinelearning/webmcp) as of 2026-07:
- * - document.modelContext as primary API surface
+ * Conforms to the WebMCP spec (webmachinelearning/webmcp) as of September 2026:
+ * - document.modelContext as primary API surface (Chrome 150+)
+ * - navigator.modelContext fallback (Chrome 149)
  * - provideContext() batch registration with registerTool() fallback
  * - AbortController / signal for tool lifecycle management
+ * - Execute context with signal for graceful cancellation (Chrome 153+)
  * - requestUserInteraction() for state-mutating tools
  * - Structured content response format
+ * - All three annotation hints: readOnlyHint, untrustedContentHint, consequentialHint
  *
  * Features inspired by @freshjuice/astro-webmcp:
  * - Custom tools API (executeBody from astro.config)
@@ -15,6 +18,7 @@
  *
  * @see https://webmachinelearning.github.io/webmcp/
  * @see https://developer.chrome.com/docs/ai/webmcp/secure-tools
+ * @see https://developer.chrome.com/docs/ai/webmcp/imperative-api
  */
 
 interface ManifestEntry {
@@ -37,12 +41,18 @@ interface SearchConfig {
   pagefindBundlePath?: string;
 }
 
+interface ToolAnnotations {
+  readOnlyHint?: boolean;
+  untrustedContentHint?: boolean;
+  consequentialHint?: boolean;
+}
+
 interface CustomToolConfig {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
   executeBody: string;
-  annotations?: { readOnlyHint?: boolean; untrustedContentHint?: boolean };
+  annotations?: ToolAnnotations;
 }
 
 /** Config injected by the integration via __WEBMCP_CONFIG__ */
@@ -52,6 +62,14 @@ interface WebMCPClientConfig {
   sanitizeOutputs: boolean;
   customTools?: CustomToolConfig[];
   search?: SearchConfig;
+}
+
+/**
+ * Execute context passed to tool functions (Chrome 153+).
+ * Provides AbortSignal for graceful cancellation.
+ */
+interface ToolExecuteContext {
+  signal: AbortSignal;
 }
 
 // Config is replaced at build time by the integration
@@ -197,7 +215,7 @@ async function searchContent(
     return;
   }
 
-  // AbortController for tool lifecycle
+  // AbortController for tool lifecycle (registration)
   const controller = new AbortController();
   const { signal } = controller;
 
@@ -216,6 +234,7 @@ async function searchContent(
     annotations: {
       readOnlyHint: true,
       untrustedContentHint: true,
+      consequentialHint: false,
     },
     inputSchema: {
       type: 'object',
@@ -226,7 +245,14 @@ async function searchContent(
       },
       required: ['query'],
     },
-    execute: async (args: { query: string; collection?: string; limit?: number }) => {
+    execute: async (
+      args: { query: string; collection?: string; limit?: number },
+      context?: ToolExecuteContext,
+    ) => {
+      // Check for cancellation before starting
+      if (context?.signal?.aborted) {
+        return safeOutput({ error: 'Operation cancelled' });
+      }
       const results = await searchContent(manifest, args.query, args.collection, args.limit);
       return safeOutput(results);
     },
@@ -236,16 +262,27 @@ async function searchContent(
   tools.push({
     name: 'list_sections',
     description: 'List all content sections (collections) available on this site with item counts.',
-    annotations: { readOnlyHint: true },
+    annotations: {
+      readOnlyHint: true,
+      consequentialHint: false,
+    },
     inputSchema: { type: 'object', properties: {} },
-    execute: async () => safeOutput(manifest.collections),
+    execute: async (_args: Record<string, unknown>, context?: ToolExecuteContext) => {
+      if (context?.signal?.aborted) {
+        return safeOutput({ error: 'Operation cancelled' });
+      }
+      return safeOutput(manifest.collections);
+    },
   });
 
   // Tool: navigate (state-mutating — requires requestUserInteraction)
   tools.push({
     name: 'go_to',
     description: 'Navigate to a specific page on this site by its slug.',
-    annotations: { readOnlyHint: false },
+    annotations: {
+      readOnlyHint: false,
+      consequentialHint: false, // Navigation is reversible (back button)
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -253,7 +290,11 @@ async function searchContent(
       },
       required: ['slug'],
     },
-    execute: async (args: { slug: string }) => {
+    execute: async (args: { slug: string }, context?: ToolExecuteContext) => {
+      if (context?.signal?.aborted) {
+        return safeOutput({ error: 'Operation cancelled' });
+      }
+
       const entry = manifest.entries.find(
         (e) => e.slug === args.slug || e.url === args.slug || e.url === `/${args.slug}/`,
       );
@@ -280,9 +321,14 @@ async function searchContent(
     annotations: {
       readOnlyHint: true,
       untrustedContentHint: true,
+      consequentialHint: false,
     },
     inputSchema: { type: 'object', properties: {} },
-    execute: async () => {
+    execute: async (_args: Record<string, unknown>, context?: ToolExecuteContext) => {
+      if (context?.signal?.aborted) {
+        return safeOutput({ error: 'Operation cancelled' });
+      }
+
       const title = document.title;
       const description =
         document.querySelector('meta[name="description"]')?.getAttribute('content') ?? '';
@@ -309,19 +355,32 @@ async function searchContent(
   if (CONFIG.customTools?.length) {
     for (const tool of CONFIG.customTools) {
       try {
+        // Create execute function that receives params, context (with signal), and safeOutput
         // eslint-disable-next-line no-new-func
-        const executeFn = new Function('params', 'safeOutput', tool.executeBody) as (
+        const executeFn = new Function('params', 'context', 'safeOutput', tool.executeBody) as (
           params: Record<string, unknown>,
+          context: ToolExecuteContext,
           so: typeof safeOutput,
         ) => unknown;
 
         tools.push({
           name: tool.name,
           description: tool.description,
-          annotations: tool.annotations ?? { readOnlyHint: true },
+          annotations: {
+            readOnlyHint: tool.annotations?.readOnlyHint ?? true,
+            untrustedContentHint: tool.annotations?.untrustedContentHint,
+            consequentialHint: tool.annotations?.consequentialHint ?? false,
+          },
           inputSchema: tool.inputSchema,
-          execute: async (params: Record<string, unknown>) => {
-            const result = executeFn(params, safeOutput);
+          execute: async (params: Record<string, unknown>, context?: ToolExecuteContext) => {
+            // Provide a default context with a never-aborted signal if none provided
+            const ctx: ToolExecuteContext = context ?? { signal: new AbortController().signal };
+
+            if (ctx.signal?.aborted) {
+              return safeOutput({ error: 'Operation cancelled' });
+            }
+
+            const result = executeFn(params, ctx, safeOutput);
             return result instanceof Promise ? await result : result;
           },
         });
@@ -341,5 +400,11 @@ async function searchContent(
   }
 
   // Expose abort for cleanup (SPA navigation, View Transitions)
+  // Note: Chrome 153+ supports unregistering without breaking in-flight executions
   (globalThis as any).__WEBMCP_ABORT__ = () => controller.abort();
+
+  // Log registration success in development
+  if (typeof import.meta !== 'undefined' && (import.meta as any).env?.DEV) {
+    console.log(`[astro-webmcp] Registered ${tools.length} tools:`, tools.map(t => t.name));
+  }
 })();

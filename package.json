@@ -1,6 +1,6 @@
 {
   "name": "astro-webmcp",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Astro integration that exposes your site content via WebMCP for AI agents",
   "type": "module",
   "main": "./dist/index.js",
@@ -30,12 +30,15 @@
     "security",
     "prompt-injection",
     "pagefind",
-    "orama"
+    "orama",
+    "declarative-api",
+    "imperative-api",
+    "chrome"
   ],
-  "homepage": "https://github.com/fabricioctelles/astro-webmcp",
+  "homepage": "https://github.com/nicholasctelles/astro-webmcp",
   "repository": {
     "type": "git",
-    "url": "https://github.com/fabricioctelles/astro-webmcp.git"
+    "url": "https://github.com/nicholasctelles/astro-webmcp.git"
   },
   "contributors": [
     {
@@ -49,7 +52,7 @@
     "astro": "^6.0.0 || ^7.0.0"
   },
   "devDependencies": {
-    "@types/node": "^26.0.0",
+    "@types/node": "^22.0.0",
     "astro": "^7.0.0",
     "typescript": "^5.8.0"
   }

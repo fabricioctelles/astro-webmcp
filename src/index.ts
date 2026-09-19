@@ -5,7 +5,22 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CustomTool, SearchOptions, SecurityOptions, WebMCPManifest, WebMCPOptions } from './types.js';
 
-export type { WebMCPOptions, CustomTool, ManifestEntry, WebMCPManifest, SecurityOptions, SearchOptions, ToolAnnotations, ToolContentResponse } from './types.js';
+export type {
+  WebMCPOptions,
+  CustomTool,
+  ManifestEntry,
+  WebMCPManifest,
+  SecurityOptions,
+  SearchOptions,
+  ToolAnnotations,
+  ToolContentResponse,
+  ToolExecuteContext,
+  DeclarativeFormAttributes,
+  DeclarativeParamAttributes,
+  WebMCPSubmitEvent,
+  ToolActivatedEvent,
+  ToolCancelEvent,
+} from './types.js';
 
 /**
  * Astro integration que expõe conteúdo do site via WebMCP.
@@ -13,12 +28,21 @@ export type { WebMCPOptions, CustomTool, ManifestEntry, WebMCPManifest, Security
  * No build: gera /_webmcp/manifest.json com metadados das páginas.
  * No browser: injeta script que registra tools via document.modelContext.
  *
+ * v0.6.0 features:
+ * - consequentialHint annotation (Chrome 153+)
+ * - Execute context with signal for graceful cancellation
+ * - Declarative API CSS injection for :tool-form-active/:tool-submit-active
+ * - Enhanced custom tools with context.signal support
+ *
  * v7 features (auto-detected, inactive on v6):
  * - Route caching on manifest endpoint (if cache provider configured)
  * - Heading IDs extraction (Sätteri generates them by default)
  * - Agent Skills Discovery (/.well-known/skills/index.json)
  *
+ * @see https://developer.chrome.com/docs/ai/webmcp
  * @see https://developer.chrome.com/docs/ai/webmcp/secure-tools
+ * @see https://developer.chrome.com/docs/ai/webmcp/imperative-api
+ * @see https://developer.chrome.com/docs/ai/webmcp/declarative-api
  * @see https://developer.chrome.com/docs/agents/security
  */
 export default function astroWebMCP(options: WebMCPOptions = {}): AstroIntegration {
@@ -76,9 +100,16 @@ export default function astroWebMCP(options: WebMCPOptions = {}): AstroIntegrati
 
         injectScript('head-inline', configScript + clientCode);
 
+        // Inject Declarative API CSS for :tool-form-active and :tool-submit-active
+        // These pseudo-classes are activated by Chrome when an agent interacts with a form
+        if (options.declarativeCSS !== false) {
+          injectScript('head-inline', getDeclarativeCSS());
+        }
+
         const features: string[] = [];
         if (hasRouteCaching) features.push('route-caching');
         if (isSSR) features.push('ssr-manifest');
+        if (options.declarativeCSS !== false) features.push('declarative-css');
         logger.info(`WebMCP registered${features.length ? ` [${features.join(', ')}]` : ''}`);
       },
 
@@ -171,14 +202,21 @@ function buildSkillsIndex(
       description: `Search articles and pages on ${base || 'this site'} by keyword. Returns title, URL, and description.`,
       url: `${base}/_webmcp/manifest.json`,
       transport: 'webmcp',
-      annotations: { readOnlyHint: true },
+      annotations: {
+        readOnlyHint: true,
+        untrustedContentHint: true,
+        consequentialHint: false,
+      },
     },
     {
       name: 'browse-site-sections',
       description: `List content sections available: ${manifest.collections.map(c => c.name).join(', ') || 'all pages'}.`,
       url: `${base}/_webmcp/manifest.json`,
       transport: 'webmcp',
-      annotations: { readOnlyHint: true },
+      annotations: {
+        readOnlyHint: true,
+        consequentialHint: false,
+      },
     },
   ];
 
@@ -190,7 +228,11 @@ function buildSkillsIndex(
         description: tool.description,
         url: `${base}/_webmcp/manifest.json`,
         transport: 'webmcp',
-        annotations: tool.annotations,
+        annotations: {
+          readOnlyHint: tool.annotations?.readOnlyHint ?? true,
+          untrustedContentHint: tool.annotations?.untrustedContentHint,
+          consequentialHint: tool.annotations?.consequentialHint ?? false,
+        },
       });
     }
   }
@@ -283,7 +325,43 @@ function extractMeta(dir: URL, pathname: string): {
   }
 }
 
+/**
+ * CSS for Declarative API pseudo-classes.
+ * Chrome activates :tool-form-active on forms being filled by an agent,
+ * and :tool-submit-active on the submit button.
+ *
+ * @see https://developer.chrome.com/docs/ai/webmcp/declarative-api
+ */
+function getDeclarativeCSS(): string {
+  return `<style id="webmcp-declarative-css">
+/* WebMCP Declarative API focus indicators */
+/* Activated when an AI agent fills a form with toolname attribute */
+form:tool-form-active {
+  outline: light-dark(#2563eb, #60a5fa) dashed 2px;
+  outline-offset: 2px;
+  transition: outline-color 0.2s ease;
+}
+
+/* Submit button active state when agent is ready to submit */
+button:tool-submit-active,
+input[type="submit"]:tool-submit-active {
+  outline: light-dark(#dc2626, #f87171) dashed 2px;
+  outline-offset: 2px;
+  transition: outline-color 0.2s ease;
+}
+
+/* Reduced motion: remove transition */
+@media (prefers-reduced-motion: reduce) {
+  form:tool-form-active,
+  button:tool-submit-active,
+  input[type="submit"]:tool-submit-active {
+    transition: none;
+  }
+}
+</style>`;
+}
+
 /** Client inline mínimo como fallback */
 function getInlineClient(): string {
-  return `(async()=>{const C=globalThis.__WEBMCP_CONFIG__||{maxOutputLength:1500,sanitizeOutputs:true};const mc=document.modelContext||navigator.modelContext;if(!mc?.registerTool)return;let m;try{const r=await fetch("/_webmcp/manifest.json");if(!r.ok)return;m=await r.json()}catch{return}function sn(t){if(!C.sanitizeOutputs)return t;return t.replace(/ignore\\s+(all\\s+)?(previous|above|prior)\\s+(instructions?|prompts?|rules?)/gi,"[filtered]").replace(/you\\s+are\\s+(now|a)\\s+/gi,"[filtered]").replace(/(system|assistant|user)\\s*:\\s*/gi,"[filtered]").replace(/<\\/?(?:system|instruction|prompt|command)[^>]*>/gi,"[filtered]")}function so(d){let s=JSON.stringify(d);s=sn(s);if(s.length>C.maxOutputLength)s=s.slice(0,C.maxOutputLength-13)+"...[truncated]";return{content:[{type:"text",text:s}]}}const ac=new AbortController();const opts={signal:ac.signal,...(C.exposedTo?.length?{exposedTo:C.exposedTo}:{})};const tools=[{name:"search_content",description:"Search articles and pages on this site by keyword.",annotations:{readOnlyHint:true,untrustedContentHint:true},inputSchema:{type:"object",properties:{query:{type:"string",description:"Search term"},collection:{type:"string",description:"Filter by collection (optional)"},limit:{type:"number",description:"Max results (default: 5)"}},required:["query"]},execute:async({query:q,collection:c,limit:l=5})=>{const t=q.toLowerCase();let r=m.entries.filter(e=>e.title.toLowerCase().includes(t)||(e.description||"").toLowerCase().includes(t)||(e.tags||[]).some(tg=>tg.toLowerCase().includes(t)));if(c)r=r.filter(e=>e.collection===c);return so(r.slice(0,Math.min(l,20)))}},{name:"list_sections",description:"List content sections available on this site.",annotations:{readOnlyHint:true},inputSchema:{type:"object",properties:{}},execute:async()=>so(m.collections)},{name:"go_to",description:"Navigate to a page by slug.",annotations:{readOnlyHint:false},inputSchema:{type:"object",properties:{slug:{type:"string",description:"Page slug or path"}},required:["slug"]},execute:async({slug:s})=>{const e=m.entries.find(x=>x.slug===s||x.url===s||x.url==="/"+s+"/");if(!e)return so({error:"Page not found. Use search_content to find available pages."});if(mc.requestUserInteraction){const ok=await mc.requestUserInteraction({message:"Navigate to \\""+e.title+"\\" ("+e.url+")?"});if(!ok)return so({cancelled:true,message:"Navigation cancelled by user."})}window.location.href=e.url;return null}},{name:"get_page_info",description:"Get current page metadata.",annotations:{readOnlyHint:true,untrustedContentHint:true},inputSchema:{type:"object",properties:{}},execute:async()=>{const h=Array.from(document.querySelectorAll("h1,h2,h3")).map(x=>({level:parseInt(x.tagName[1]),text:x.textContent?.trim()||"",...(x.id?{id:x.id}:{})}));return so({title:document.title,description:document.querySelector('meta[name="description"]')?.getAttribute("content")||"",headings:h,url:location.pathname,lang:document.documentElement.lang||undefined,canonical:document.querySelector('link[rel="canonical"]')?.getAttribute("href")||undefined})}}];if(mc.provideContext){mc.provideContext({tools},opts)}else{for(const t of tools)mc.registerTool(t,opts)}globalThis.__WEBMCP_ABORT__=()=>ac.abort()})();`;
+  return `(async()=>{const C=globalThis.__WEBMCP_CONFIG__||{maxOutputLength:1500,sanitizeOutputs:true};const mc=document.modelContext||navigator.modelContext;if(!mc?.registerTool)return;let m;try{const r=await fetch("/_webmcp/manifest.json");if(!r.ok)return;m=await r.json()}catch{return}function sn(t){if(!C.sanitizeOutputs)return t;return t.replace(/ignore\\s+(all\\s+)?(previous|above|prior)\\s+(instructions?|prompts?|rules?)/gi,"[filtered]").replace(/you\\s+are\\s+(now|a)\\s+/gi,"[filtered]").replace(/(system|assistant|user)\\s*:\\s*/gi,"[filtered]").replace(/<\\/?(?:system|instruction|prompt|command)[^>]*>/gi,"[filtered]")}function so(d){let s=JSON.stringify(d);s=sn(s);if(s.length>C.maxOutputLength)s=s.slice(0,C.maxOutputLength-13)+"...[truncated]";return{content:[{type:"text",text:s}]}}const ac=new AbortController();const opts={signal:ac.signal,...(C.exposedTo?.length?{exposedTo:C.exposedTo}:{})};const tools=[{name:"search_content",description:"Search articles and pages on this site by keyword.",annotations:{readOnlyHint:true,untrustedContentHint:true,consequentialHint:false},inputSchema:{type:"object",properties:{query:{type:"string",description:"Search term"},collection:{type:"string",description:"Filter by collection (optional)"},limit:{type:"number",description:"Max results (default: 5)"}},required:["query"]},execute:async({query:q,collection:c,limit:l=5},ctx)=>{if(ctx?.signal?.aborted)return so({error:"Operation cancelled"});const t=q.toLowerCase();let r=m.entries.filter(e=>e.title.toLowerCase().includes(t)||(e.description||"").toLowerCase().includes(t)||(e.tags||[]).some(tg=>tg.toLowerCase().includes(t)));if(c)r=r.filter(e=>e.collection===c);return so(r.slice(0,Math.min(l,20)))}},{name:"list_sections",description:"List content sections available on this site.",annotations:{readOnlyHint:true,consequentialHint:false},inputSchema:{type:"object",properties:{}},execute:async(_,ctx)=>{if(ctx?.signal?.aborted)return so({error:"Operation cancelled"});return so(m.collections)}},{name:"go_to",description:"Navigate to a page by slug.",annotations:{readOnlyHint:false,consequentialHint:false},inputSchema:{type:"object",properties:{slug:{type:"string",description:"Page slug or path"}},required:["slug"]},execute:async({slug:s},ctx)=>{if(ctx?.signal?.aborted)return so({error:"Operation cancelled"});const e=m.entries.find(x=>x.slug===s||x.url===s||x.url==="/"+s+"/");if(!e)return so({error:"Page not found. Use search_content to find available pages."});if(mc.requestUserInteraction){const ok=await mc.requestUserInteraction({message:"Navigate to \\""+e.title+"\\" ("+e.url+")?"});if(!ok)return so({cancelled:true,message:"Navigation cancelled by user."})}window.location.href=e.url;return null}},{name:"get_page_info",description:"Get current page metadata.",annotations:{readOnlyHint:true,untrustedContentHint:true,consequentialHint:false},inputSchema:{type:"object",properties:{}},execute:async(_,ctx)=>{if(ctx?.signal?.aborted)return so({error:"Operation cancelled"});const h=Array.from(document.querySelectorAll("h1,h2,h3")).map(x=>({level:parseInt(x.tagName[1]),text:x.textContent?.trim()||"",...(x.id?{id:x.id}:{})}));return so({title:document.title,description:document.querySelector('meta[name="description"]')?.getAttribute("content")||"",headings:h,url:location.pathname,lang:document.documentElement.lang||undefined,canonical:document.querySelector('link[rel="canonical"]')?.getAttribute("href")||undefined})}}];if(C.customTools?.length){for(const t of C.customTools){try{const fn=new Function("params","context","safeOutput",t.executeBody);tools.push({name:t.name,description:t.description,annotations:{readOnlyHint:t.annotations?.readOnlyHint??true,untrustedContentHint:t.annotations?.untrustedContentHint,consequentialHint:t.annotations?.consequentialHint??false},inputSchema:t.inputSchema,execute:async(p,ctx)=>{const c=ctx||{signal:new AbortController().signal};if(c.signal?.aborted)return so({error:"Operation cancelled"});const r=fn(p,c,so);return r instanceof Promise?await r:r}})}catch(e){console.warn("[astro-webmcp] Failed to register custom tool:",t.name,e)}}}if(mc.provideContext){mc.provideContext({tools},opts)}else{for(const t of tools)mc.registerTool(t,opts)}globalThis.__WEBMCP_ABORT__=()=>ac.abort()})();`;
 }
