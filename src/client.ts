@@ -62,6 +62,10 @@ interface WebMCPClientConfig {
   sanitizeOutputs: boolean;
   customTools?: CustomToolConfig[];
   search?: SearchConfig;
+  /** Stylesheet for the Declarative API pseudo-classes; absent when disabled */
+  declarativeCSS?: string;
+  /** Set by the integration only when search.backend is 'orama', so other sites never bundle it */
+  loadOrama?: () => Promise<any>;
 }
 
 /**
@@ -151,13 +155,12 @@ async function searchPagefind(query: string, limit = 5): Promise<ManifestEntry[]
   }
 }
 
-/** Orama full-text search (dynamic import, optional peer dep). */
+/** Orama full-text search (optional peer dep, bundled only when configured). */
 async function searchOrama(query: string, limit = 5): Promise<ManifestEntry[]> {
   const oramaIndexUrl = CONFIG.search?.oramaIndexUrl;
-  if (!oramaIndexUrl) return [];
+  if (!oramaIndexUrl || !CONFIG.loadOrama) return [];
   try {
-    // @ts-ignore — @orama/orama is an optional peer dep, not bundled
-    const orama = await import(/* @vite-ignore */ '@orama/orama');
+    const orama = await CONFIG.loadOrama();
     const res = await fetch(oramaIndexUrl);
     if (!res.ok) return [];
     const indexData = await res.json();
@@ -205,6 +208,13 @@ async function searchContent(
 (async () => {
   const mc = (document as any).modelContext ?? (navigator as any).modelContext;
   if (!mc?.registerTool) return;
+
+  // adoptedStyleSheets instead of a <style> tag: works under a CSP without 'unsafe-inline'
+  if (CONFIG.declarativeCSS) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CONFIG.declarativeCSS);
+    document.adoptedStyleSheets.push(sheet);
+  }
 
   let manifest: Manifest;
   try {

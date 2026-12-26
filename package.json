@@ -1,6 +1,6 @@
 {
   "name": "astro-webmcp",
-  "version": "0.6.0",
+  "version": "0.6.2",
   "description": "Astro integration that exposes your site content via WebMCP for AI agents",
   "type": "module",
   "main": "./dist/index.js",
@@ -14,7 +14,8 @@
   ],
   "scripts": {
     "build": "tsc && cp src/middleware.mjs dist/middleware.mjs",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm test",
+    "test": "npm run build && node --test"
   },
   "keywords": [
     "astro-integration",
@@ -35,10 +36,13 @@
     "imperative-api",
     "chrome"
   ],
-  "homepage": "https://github.com/nicholasctelles/astro-webmcp",
+  "homepage": "https://ft.ia.br/projetos/projeto-astro-webmcp/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nicholasctelles/astro-webmcp.git"
+    "url": "git+https://github.com/fabricioctelles/astro-webmcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fabricioctelles/astro-webmcp/issues"
   },
   "contributors": [
     {
@@ -52,8 +56,15 @@
     "astro": "^6.0.0 || ^7.0.0"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "astro": "^7.0.0",
-    "typescript": "^5.8.0"
+    "@orama/orama": "^3.1.18",
+    "@types/node": "^26.6.12",
+    "astro": "^7.5.3",
+    "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "css-select": "7.0.0",
+    "htmlparser2": "12.0.0",
+    "domutils": "4.1.2",
+    "css-what": "8.1.0"
   }
 }

@@ -260,7 +260,7 @@ If the configured backend returns no results or fails, it falls back to manifest
 ┌─────────────────────────────────────────────────────────┐
 │                    RUNTIME (Browser)                     │
 │                                                         │
-│  Injected script (head-inline)                          │
+│  Injected script (ES module)                            │
 │       │                                                 │
 │       ├─ fetch('/_webmcp/manifest.json')                │
 │       │                                                 │
@@ -353,9 +353,9 @@ This integration tracks the [WebMCP spec](https://webmachinelearning.github.io/w
 | Progress reporting (Issue #196) | ❌ | Will integrate when API stabilizes |
 | Skills Integration (Issue #161) | ✅ | `/.well-known/skills/index.json` generated |
 
-### `head-inline` script injection
+### Script injection
 
-The client script is injected via `injectScript('head-inline')` which bypasses Vite bundling. This is more reliable than `'page'` on Astro 6.4.2+ where Vite could silently drop the script in certain build configurations.
+The client is injected via `injectScript('page')`, so Astro bundles it as an ES module. `@orama/orama` is only imported when `search.backend` is `'orama'`, and must be installed in that case.
 
 ## Testing
 
@@ -464,7 +464,7 @@ window.addEventListener('toolcancel', ({ toolName }) => {
 
 ### Declarative API CSS
 
-The plugin auto-injects CSS for Chrome's pseudo-classes (disable with `declarativeCSS: false`):
+The client applies CSS for Chrome's pseudo-classes through `document.adoptedStyleSheets` when WebMCP is available (disable with `declarativeCSS: false`):
 
 ```css
 /* Form being filled by an agent */
@@ -838,6 +838,18 @@ There's a [known issue](https://www.kiwop.com/en/blog/webmcp-chrome-150-crash-go
 🚧 Active development — WebMCP is an evolving standard (developer trial in Chrome 149+, maturing toward stable release H2 2026).
 
 ## Changelog
+
+### v0.6.2 (December 2026)
+
+- Set the project page as the package homepage and added the issue tracker link
+
+### v0.6.1 (December 2026)
+
+- **Fixed: tools were never registered.** The client was injected as a classic script, where its `export` and `import.meta` are syntax errors. It is now bundled as an ES module
+- **Fixed: `Unexpected token '<'` on every page.** The Declarative API CSS was emitted inside a `<script>`; it is now applied by the client
+- **Fixed: Orama search backend.** `@orama/orama` is now bundled when `search.backend` is `'orama'`, instead of failing to resolve in the browser. The package must be installed
+- Tests build a real Astro site and run the emitted client
+- Corrected the repository links in `package.json`
 
 ### v0.6.0 (September 2026)
 
